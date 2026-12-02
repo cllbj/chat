@@ -19,7 +19,6 @@
         .btn-small { width: auto; padding: 5px 15px; margin: 0; background: #4caf50; }
         #statusMsg { text-align: center; color: #ff9800; font-weight: bold; margin: 10px 0; }
     </style>
-    <!-- 引入免费的信令服务器 SDK -->
     <script src="https://unpkg.com/peerjs@1.5.2/dist/peerjs.min.js"></script>
 </head>
 <body>
@@ -27,19 +26,17 @@
 <div class="container">
     <h2>审核制私密聊天室</h2>
     
-    <!-- 主选择面板 -->
     <div id="mainMenu">
-        <button onclick="createRoom()">我是管理员（创建房间）</button>
+        <button onclick="createRoom()">我是管理员（创建新房间）</button>
         <hr style="border: 0; border-top: 1px solid #eee; margin: 20px 0;">
         <input type="text" id="joinRoomCode" placeholder="输入 6 位房间号">
         <input type="text" id="joinNickname" placeholder="输入你的昵称">
         <button onclick="joinRoom()" style="background: #4caf50;">加入房间</button>
     </div>
 
-    <!-- 管理员面板 -->
     <div id="adminPanel" class="hidden">
         <div style="text-align: center; margin-bottom: 15px;">
-            <p style="color: #666; margin-bottom: 5px;">把房间号发给朋友（刷新不会变）：</p>
+            <p style="color: #666; margin-bottom: 5px;">把房间号发给朋友：</p>
             <h1 id="displayRoomCode" style="font-size: 36px; letter-spacing: 5px; color: #007bff; margin: 0;"></h1>
         </div>
         <h4>待审核列表</h4>
@@ -47,13 +44,11 @@
         <hr style="border: 0; border-top: 1px solid #eee; margin: 15px 0;">
     </div>
 
-    <!-- 访客等待审核面板 -->
     <div id="waitPanel" class="hidden" style="text-align: center; padding: 20px 0;">
         <h3 style="color: #ff9800;">正在连接管理员...</h3>
         <p id="statusMsg">等待网络握手，请稍候</p>
     </div>
 
-    <!-- 聊天区域 -->
     <div id="chatSection" class="hidden">
         <div id="chatBox"></div>
         <div style="display:flex; gap:10px;">
@@ -71,21 +66,12 @@ let myNickname = "";
 let roomCode = "";
 let connections = []; 
 
-// 获取或生成固定的房间号
-function getRoomCode() {
-    let code = localStorage.getItem('chatRoomCode');
-    if (!code) {
-        code = Math.random().toString(36).substring(2, 8).toUpperCase();
-        localStorage.setItem('chatRoomCode', code);
-    }
-    return code;
-}
-
 // 1. 管理员创建房间
 function createRoom() {
     isHost = true;
     myNickname = "管理员";
-    roomCode = getRoomCode(); 
+    // 每次点击都生成全新随机号，避免冲突
+    roomCode = Math.random().toString(36).substring(2, 8).toUpperCase();
     const fullId = 'chatroom-' + roomCode;
     
     peer = new Peer(fullId);
@@ -98,12 +84,14 @@ function createRoom() {
     });
 
     peer.on('error', (err) => {
-        alert("建立房间失败，请刷新重试: " + err.type);
+        if (err.type === 'unavailable-id') {
+            alert("网络波动导致号码冲突，请直接再次点击按钮重试。");
+        } else {
+            alert("建立房间失败: " + err.type + "，请检查网络或刷新。");
+        }
     });
 
-    // 监听访客连接请求
     peer.on('connection', (conn) => {
-        // 读取名字的防崩溃处理
         let name = "未知用户";
         if (conn.metadata && conn.metadata.nickname) {
             name = conn.metadata.nickname;
@@ -120,9 +108,8 @@ function createRoom() {
         if (list.innerText.includes("暂无申请")) list.innerText = "";
         list.appendChild(pendingDiv);
 
-        // 暂存连接
         conn.on('data', (data) => {
-            if (!conn.approved) return; // 没同意直接忽略
+            if (!conn.approved) return; 
             broadcastToOthers(conn, data);
         });
         
@@ -159,15 +146,20 @@ function joinRoom() {
     peer = new Peer(); 
 
     peer.on('error', (err) => {
-        alert("连接出错，可能是信令服务器被墙，请重试或检查网络: " + err.type);
-        location.reload();
+        // 针对找不到房间给出明确提示
+        if (err.type === 'peer-unavailable') {
+            alert("找不到该房间！请检查房间号是否输入正确，且管理员已经点了创建并保持网页打开。");
+            location.reload();
+        } else {
+            alert("连接出错: " + err.type);
+            location.reload();
+        }
     });
 
     peer.on('open', (id) => {
         const fullId = 'chatroom-' + code;
         const conn = peer.connect(fullId, { metadata: { nickname: myNickname }, reliable: true });
         
-        // 设置超时提示
         let timeout = setTimeout(() => {
             document.getElementById('statusMsg').innerText = "连接超时。可能对方未建立房间，或当前网络不支持P2P穿透。请重试。";
         }, 8000);
@@ -191,7 +183,6 @@ function joinRoom() {
     });
 }
 
-// 发送消息
 function sendMsg() {
     const input = document.getElementById('msgInput');
     const text = input.value.trim();
@@ -226,12 +217,11 @@ function appendMessage(sender, text) {
 
 function requestNotification() {
     if (!("Notification" in window)) {
-        return alert("您的浏览器不支持消息提醒，请使用电脑端或安卓 Chrome 浏览器。");
+        return alert("您的浏览器不支持消息提醒，请使用电脑端 Chrome 浏览器或退出微信环境。");
     }
     Notification.requestPermission().then(permission => {
         if (permission === "granted") {
             document.getElementById('notifyBtn').innerText = "提醒已开启";
-            new Notification("测试提醒", { body: "消息提醒已成功开启！" });
         } else {
             alert("您拒绝了通知权限，请在浏览器设置中允许。");
         }
