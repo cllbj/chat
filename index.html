@@ -17,6 +17,7 @@
         .msg b { color: #007bff; }
         .apply-box { background: #fff3cd; border: 1px solid #ffeeba; padding: 10px; margin-bottom: 10px; border-radius: 8px; display: flex; justify-content: space-between; align-items: center; }
         .btn-small { width: auto; padding: 5px 15px; margin: 0; background: #4caf50; }
+        #statusMsg { text-align: center; color: #ff9800; font-weight: bold; margin: 10px 0; }
     </style>
     <!-- 引入免费的信令服务器 SDK -->
     <script src="https://unpkg.com/peerjs@1.5.2/dist/peerjs.min.js"></script>
@@ -38,18 +39,18 @@
     <!-- 管理员面板 -->
     <div id="adminPanel" class="hidden">
         <div style="text-align: center; margin-bottom: 15px;">
-            <p style="color: #666; margin-bottom: 5px;">把下面的房间号发给朋友：</p>
+            <p style="color: #666; margin-bottom: 5px;">把房间号发给朋友（刷新不会变）：</p>
             <h1 id="displayRoomCode" style="font-size: 36px; letter-spacing: 5px; color: #007bff; margin: 0;"></h1>
         </div>
         <h4>待审核列表</h4>
-        <div id="pendingList" style="color: #888; font-size: 14px;">暂无申请...</div>
+        <div id="pendingList" style="color: #888; font-size: 14px;">暂无申请... (等待别人连接)</div>
         <hr style="border: 0; border-top: 1px solid #eee; margin: 15px 0;">
     </div>
 
     <!-- 访客等待审核面板 -->
     <div id="waitPanel" class="hidden" style="text-align: center; padding: 20px 0;">
-        <h3 style="color: #ff9800;">正在等待管理员审核...</h3>
-        <p>请让管理员在网页上点击“同意”</p>
+        <h3 style="color: #ff9800;">正在连接管理员...</h3>
+        <p id="statusMsg">等待网络握手，请稍候</p>
     </div>
 
     <!-- 聊天区域 -->
@@ -68,14 +69,23 @@ let peer = null;
 let isHost = false;
 let myNickname = "";
 let roomCode = "";
-let connections = []; // 管理员用来保存所有已批准的访客连接
+let connections = []; 
+
+// 获取或生成固定的房间号
+function getRoomCode() {
+    let code = localStorage.getItem('chatRoomCode');
+    if (!code) {
+        code = Math.random().toString(36).substring(2, 8).toUpperCase();
+        localStorage.setItem('chatRoomCode', code);
+    }
+    return code;
+}
 
 // 1. 管理员创建房间
 function createRoom() {
     isHost = true;
     myNickname = "管理员";
-    // 生成随机6位房间号
-    roomCode = Math.random().toString(36).substring(2, 8).toUpperCase();
+    roomCode = getRoomCode(); 
     const fullId = 'chatroom-' + roomCode;
     
     peer = new Peer(fullId);
@@ -87,30 +97,33 @@ function createRoom() {
         document.getElementById('displayRoomCode').innerText = roomCode;
     });
 
+    peer.on('error', (err) => {
+        alert("建立房间失败，请刷新重试: " + err.type);
+    });
+
     // 监听访客连接请求
     peer.on('connection', (conn) => {
-        // 刚连上来，先不通过，加到待审核列表
+        // 读取名字的防崩溃处理
+        let name = "未知用户";
+        if (conn.metadata && conn.metadata.nickname) {
+            name = conn.metadata.nickname;
+        }
+
         let pendingDiv = document.createElement('div');
         pendingDiv.className = 'apply-box';
         pendingDiv.id = 'apply-' + conn.peer;
         
-        let name = conn.metadata.nickname || "未知用户";
         pendingDiv.innerHTML = `<span>${name} 请求加入</span>
                                 <button class="btn-small" onclick="approveUser('${conn.peer}')">同意</button>`;
         
         let list = document.getElementById('pendingList');
-        if (list.innerText === "暂无申请...") list.innerText = "";
+        if (list.innerText.includes("暂无申请")) list.innerText = "";
         list.appendChild(pendingDiv);
 
-        // 暂存连接，但不处理消息
+        // 暂存连接
         conn.on('data', (data) => {
-            if (!conn.approved) return; // 如果没同意，忽略消息
+            if (!conn.approved) return; // 没同意直接忽略
             broadcastToOthers(conn, data);
-        });
-        
-        conn.on('close', () => {
-            // 移除断开的人
-            connections = connections.filter(c => c.peer !== conn.peer);
         });
         
         window['conn_' + conn.peer] = conn;
@@ -123,15 +136,13 @@ function approveUser(peerId) {
     if (conn) {
         conn.approved = true;
         connections.push(conn);
-        conn.send({ type: 'approved' }); // 通知访客通过了
+        conn.send({ type: 'approved' }); 
         
         document.getElementById('apply-' + peerId).remove();
         if (document.getElementById('pendingList').children.length === 0) {
-            document.getElementById('pendingList').innerText = "暂无申请...";
+            document.getElementById('pendingList').innerText = "暂无申请... (等待别人连接)";
         }
-        
-        // 管理员界面上显示某某加入了
-        appendMessage("系统", "访客加入了房间");
+        appendMessage("系统", "有人加入了房间");
     }
 }
 
@@ -144,34 +155,38 @@ function joinRoom() {
     
     document.getElementById('mainMenu').classList.add('hidden');
     document.getElementById('waitPanel').classList.remove('hidden');
+    
+    peer = new Peer(); 
 
-    peer = new Peer(); // 随机 ID
+    peer.on('error', (err) => {
+        alert("连接出错，可能是信令服务器被墙，请重试或检查网络: " + err.type);
+        location.reload();
+    });
 
     peer.on('open', (id) => {
         const fullId = 'chatroom-' + code;
-        const conn = peer.connect(fullId, { metadata: { nickname: myNickname } });
+        const conn = peer.connect(fullId, { metadata: { nickname: myNickname }, reliable: true });
         
+        // 设置超时提示
+        let timeout = setTimeout(() => {
+            document.getElementById('statusMsg').innerText = "连接超时。可能对方未建立房间，或当前网络不支持P2P穿透。请重试。";
+        }, 8000);
+
         conn.on('open', () => {
-            // 连接建立，等待管理员同意
+            clearTimeout(timeout);
+            document.getElementById('statusMsg').innerText = "已连接！正在等待管理员点击同意...";
         });
         
         conn.on('data', (data) => {
             if (data.type === 'approved') {
-                // 管理员同意了
                 document.getElementById('waitPanel').classList.add('hidden');
                 document.getElementById('chatSection').classList.remove('hidden');
                 appendMessage("系统", "审核通过，进入聊天室");
             } else if (data.type === 'message') {
-                // 收到别人的消息
                 appendMessage(data.sender, data.text);
                 playSound();
                 document.title = "🔴 新消息 - 聊天室";
             }
-        });
-        
-        conn.on('close', () => {
-            alert("管理员关闭了房间或掉线。");
-            location.reload();
         });
     });
 }
@@ -185,31 +200,19 @@ function sendMsg() {
     appendMessage(myNickname, text);
     
     if (isHost) {
-        // 管理员发给所有人
         broadcastToOthers(null, { sender: myNickname, text: text });
     } else {
-        // 访客发给管理员（通过 peer.connections 拿到连向管理员的 conn）
         let conn = peer.connections[Object.keys(peer.connections)[0]][0];
         if (conn) conn.send({ sender: myNickname, text: text });
     }
     input.value = "";
 }
 
-// 管理员转发消息逻辑
 function broadcastToOthers(senderConn, msgData) {
-    if (msgData.text !== undefined) {
-        if (senderConn) appendMessage(msgData.sender, msgData.text); // 显示发给管理员的
-        // 转发给其他所有人
-        connections.forEach(c => {
-            if (c !== senderConn) c.send({ type: 'message', sender: msgData.sender, text: msgData.text });
-        });
-    } else {
-         // 处理来自访客的结构
-        if (senderConn) appendMessage(msgData.sender, msgData.text);
-        connections.forEach(c => {
-            if (c !== senderConn) c.send({ type: 'message', sender: msgData.sender, text: msgData.text });
-        });
-    }
+    if (senderConn) appendMessage(msgData.sender, msgData.text);
+    connections.forEach(c => {
+        if (c !== senderConn) c.send({ type: 'message', sender: msgData.sender, text: msgData.text });
+    });
 }
 
 function appendMessage(sender, text) {
@@ -222,13 +225,17 @@ function appendMessage(sender, text) {
 }
 
 function requestNotification() {
-    if ("Notification" in window) {
-        Notification.requestPermission().then(permission => {
-            if (permission === "granted") {
-                document.getElementById('notifyBtn').innerText = "提醒已开启";
-            }
-        });
+    if (!("Notification" in window)) {
+        return alert("您的浏览器不支持消息提醒，请使用电脑端或安卓 Chrome 浏览器。");
     }
+    Notification.requestPermission().then(permission => {
+        if (permission === "granted") {
+            document.getElementById('notifyBtn').innerText = "提醒已开启";
+            new Notification("测试提醒", { body: "消息提醒已成功开启！" });
+        } else {
+            alert("您拒绝了通知权限，请在浏览器设置中允许。");
+        }
+    });
 }
 
 function playSound() {
@@ -236,13 +243,9 @@ function playSound() {
         let ctx = new (window.AudioContext || window.webkitAudioContext)();
         let osc = ctx.createOscillator();
         let gain = ctx.createGain();
-        osc.type = 'sine';
-        osc.frequency.value = 800;
-        gain.gain.value = 0.1;
-        osc.connect(gain);
-        gain.connect(ctx.destination);
-        osc.start();
-        osc.stop(ctx.currentTime + 0.15);
+        osc.type = 'sine'; osc.frequency.value = 800; gain.gain.value = 0.1;
+        osc.connect(gain); gain.connect(ctx.destination);
+        osc.start(); osc.stop(ctx.currentTime + 0.15);
     } catch(e) {}
 }
 
